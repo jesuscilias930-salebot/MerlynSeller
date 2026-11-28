@@ -157,17 +157,9 @@ const scenarioSchema = z
       .transform((value) => (value === undefined ? undefined : value || null)),
     // Dashboard al que pertenece (para verlo desde ese dashboard). Vacío = ninguno en particular.
     boardId: z.string().uuid().nullable().optional(),
-    // Respaldo de campaña: sin frases; lo inicia el primer mensaje de un lead que llegó por un anuncio
-    // que contiene esta palabra (o con este id) cuando ningún otro escenario lo atiende.
-    adFallback: z
-      .object({ adMatch: z.string().trim().min(1, "Anuncio que contiene: escribe una palabra o el id del anuncio").max(160) })
-      .nullable()
-      .optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.templateTrigger && value.adFallback)
-      ctx.addIssue({ code: "custom", message: "Un escenario es de plantilla o de respaldo de campaña, no ambos" });
-    if (!value.templateTrigger && !value.adFallback && !value.triggerExamples.length)
+    if (!value.templateTrigger && !value.triggerExamples.length)
       ctx.addIssue({ code: "custom", message: "Frases que lo inician: agrega al menos uno" });
     const ids = new Set();
     for (const [index, step] of value.steps.entries()) {
@@ -317,7 +309,6 @@ const toRow = (row) => ({
   templateTrigger: row.templateTrigger || null,
   campaign: row.campaign || null,
   boardId: row.boardId || null,
-  adFallback: row.adFallback || null,
 });
 const slug = (name) =>
   normalize(name)
@@ -348,7 +339,7 @@ const withTemplateName = async (organizationId, value) => {
 exports.list = async (organizationId) =>
   (
     await db.query(
-      'SELECT id,key,name,is_active AS "isActive",trigger_examples AS "triggerExamples",ai_description AS "aiDescription",priority,can_interrupt AS "canInterrupt",position,steps,config->\'quoteBundle\' AS "quoteBundle",config->\'templateTrigger\' AS "templateTrigger",config->>\'campaign\' AS "campaign",config->>\'boardId\' AS "boardId",config->\'adFallback\' AS "adFallback",updated_at AS "updatedAt" FROM automation_scenarios WHERE organization_id=$1 ORDER BY position ASC, created_at ASC',
+      'SELECT id,key,name,is_active AS "isActive",trigger_examples AS "triggerExamples",ai_description AS "aiDescription",priority,can_interrupt AS "canInterrupt",position,steps,config->\'quoteBundle\' AS "quoteBundle",config->\'templateTrigger\' AS "templateTrigger",config->>\'campaign\' AS "campaign",config->>\'boardId\' AS "boardId",updated_at AS "updatedAt" FROM automation_scenarios WHERE organization_id=$1 ORDER BY position ASC, created_at ASC',
       [organizationId],
     )
   ).rows.map(toRow);
@@ -360,7 +351,7 @@ exports.create = async (organizationId, input) => {
     const key = suffix ? `${base}_${suffix + 1}` : base;
     try {
       const result = await db.query(
-        'INSERT INTO automation_scenarios (organization_id,key,name,is_active,trigger_examples,ai_description,priority,can_interrupt,position,steps,config) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE((SELECT MAX(position)+1 FROM automation_scenarios WHERE organization_id=$1),0),$9,jsonb_build_object(\'quoteBundle\',$10::jsonb,\'templateTrigger\',$11::jsonb,\'campaign\',$12::text,\'boardId\',$13::text,\'adFallback\',$14::jsonb)) RETURNING id,key,name,is_active AS "isActive",trigger_examples AS "triggerExamples",ai_description AS "aiDescription",priority,can_interrupt AS "canInterrupt",position,steps,config->\'quoteBundle\' AS "quoteBundle",config->\'templateTrigger\' AS "templateTrigger",config->>\'campaign\' AS "campaign",config->>\'boardId\' AS "boardId",config->\'adFallback\' AS "adFallback",updated_at AS "updatedAt"',
+        'INSERT INTO automation_scenarios (organization_id,key,name,is_active,trigger_examples,ai_description,priority,can_interrupt,position,steps,config) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE((SELECT MAX(position)+1 FROM automation_scenarios WHERE organization_id=$1),0),$9,jsonb_build_object(\'quoteBundle\',$10::jsonb,\'templateTrigger\',$11::jsonb,\'campaign\',$12::text,\'boardId\',$13::text)) RETURNING id,key,name,is_active AS "isActive",trigger_examples AS "triggerExamples",ai_description AS "aiDescription",priority,can_interrupt AS "canInterrupt",position,steps,config->\'quoteBundle\' AS "quoteBundle",config->\'templateTrigger\' AS "templateTrigger",config->>\'campaign\' AS "campaign",config->>\'boardId\' AS "boardId",updated_at AS "updatedAt"',
         [
           organizationId,
           key,
@@ -375,7 +366,6 @@ exports.create = async (organizationId, input) => {
           JSON.stringify(value.templateTrigger || null),
           value.campaign || null,
           value.boardId || null,
-          JSON.stringify(value.adFallback || null),
         ],
       );
       return toRow(result.rows[0]);
@@ -390,7 +380,7 @@ exports.create = async (organizationId, input) => {
 exports.update = async (organizationId, id, input) => {
   const value = await withTemplateName(organizationId, parse(input));
   const result = await db.query(
-    'UPDATE automation_scenarios SET name=$3,is_active=$4,trigger_examples=$5,ai_description=$6,priority=$7,can_interrupt=$8,steps=$9,config=COALESCE(CASE WHEN $10::boolean THEN COALESCE(config,\'{}\'::jsonb) || jsonb_build_object(\'quoteBundle\',$11::jsonb) ELSE config END,\'{}\'::jsonb) || CASE WHEN $12::boolean THEN jsonb_build_object(\'templateTrigger\',$13::jsonb) ELSE \'{}\'::jsonb END || CASE WHEN $14::boolean THEN jsonb_build_object(\'campaign\',$15::text) ELSE \'{}\'::jsonb END || CASE WHEN $16::boolean THEN jsonb_build_object(\'boardId\',$17::text) ELSE \'{}\'::jsonb END || CASE WHEN $18::boolean THEN jsonb_build_object(\'adFallback\',$19::jsonb) ELSE \'{}\'::jsonb END,updated_at=now() WHERE id=$1 AND organization_id=$2 RETURNING id,key,name,is_active AS "isActive",trigger_examples AS "triggerExamples",ai_description AS "aiDescription",priority,can_interrupt AS "canInterrupt",position,steps,config->\'quoteBundle\' AS "quoteBundle",config->\'templateTrigger\' AS "templateTrigger",config->>\'campaign\' AS "campaign",config->>\'boardId\' AS "boardId",config->\'adFallback\' AS "adFallback",updated_at AS "updatedAt"',
+    'UPDATE automation_scenarios SET name=$3,is_active=$4,trigger_examples=$5,ai_description=$6,priority=$7,can_interrupt=$8,steps=$9,config=COALESCE(CASE WHEN $10::boolean THEN COALESCE(config,\'{}\'::jsonb) || jsonb_build_object(\'quoteBundle\',$11::jsonb) ELSE config END,\'{}\'::jsonb) || CASE WHEN $12::boolean THEN jsonb_build_object(\'templateTrigger\',$13::jsonb) ELSE \'{}\'::jsonb END || CASE WHEN $14::boolean THEN jsonb_build_object(\'campaign\',$15::text) ELSE \'{}\'::jsonb END || CASE WHEN $16::boolean THEN jsonb_build_object(\'boardId\',$17::text) ELSE \'{}\'::jsonb END,updated_at=now() WHERE id=$1 AND organization_id=$2 RETURNING id,key,name,is_active AS "isActive",trigger_examples AS "triggerExamples",ai_description AS "aiDescription",priority,can_interrupt AS "canInterrupt",position,steps,config->\'quoteBundle\' AS "quoteBundle",config->\'templateTrigger\' AS "templateTrigger",config->>\'campaign\' AS "campaign",config->>\'boardId\' AS "boardId",updated_at AS "updatedAt"',
     [
       id,
       organizationId,
@@ -411,9 +401,6 @@ exports.update = async (organizationId, id, input) => {
       value.campaign || null,
       value.boardId !== undefined,
       value.boardId || null,
-      // Sin el campo se conserva el respaldo configurado; null lo quita.
-      value.adFallback !== undefined,
-      JSON.stringify(value.adFallback || null),
     ],
   );
   if (!result.rows[0]) {
@@ -491,7 +478,6 @@ exports.duplicate = async (organizationId, id) => {
     templateTrigger: source.templateTrigger || null,
     campaign: source.campaign || null,
     boardId: source.boardId || null,
-    adFallback: source.adFallback || null,
   });
   const order = all.map((scenario) => scenario.id);
   order.splice(order.indexOf(source.id) + 1, 0, created.id);
@@ -1002,8 +988,7 @@ exports.processIncoming = async (organizationId, conversationId, incoming, optio
   const active = scenarios.filter((scenario) => scenario.isActive);
   // Los escenarios de plantilla solo inician con una respuesta a su plantilla (processTemplateReply);
   // aquí siguen activos para continuar sus pasos, pero no compiten por frases.
-  // Los de respaldo de campaña tampoco: solo entran cuando nada más atendió el primer mensaje del anuncio.
-  const startable = active.filter((scenario) => !scenario.templateTrigger && !scenario.adFallback);
+  const startable = active.filter((scenario) => !scenario.templateTrigger);
   // Si dos escenarios coinciden igual (p. ej. uno con la frase «si» y otro con «Sí, quiero ver el
   // catálogo»), gana la frase más específica y no el que está más arriba en la lista.
   const rankedStarts = startable.map((scenario) => ({ scenario, value: score(text, scenario.triggerExamples), specific: specificity(text, scenario.triggerExamples) })).sort((a, b) => b.value - a.value || b.specific - a.specific || a.scenario.position - b.scenario.position || b.scenario.priority - a.scenario.priority);
@@ -1183,30 +1168,6 @@ exports.processTemplateReply = async (organizationId, conversationId, incoming, 
   await start(organizationId, conversationId, chosen, { resendCatalog: true });
   log("info", "Template scenario started", { scenario: chosen.key, templateId: reply.templateId });
   return { handled: true, requiresHuman: false };
-};
-
-/**
- * Respaldo de campaña (el «si no» de un anuncio): el primer mensaje de un lead que llegó por un anuncio
- * no coincidió con ningún escenario ni automatización. Inicia el escenario de respaldo cuyo anuncio
- * coincide (por id o palabra del título/texto, como las reglas de columna). Solo con mensajes que traen
- * el anuncio, que Meta manda en el primero tras tocarlo.
- */
-exports.processAdFallback = async (organizationId, conversationId, referral) => {
-  if (!referral || typeof referral !== "object") return { handled: false };
-  const { matchAd } = require("./column-rule.service");
-  const [scenarios, conversation] = await Promise.all([
-    exports.list(organizationId),
-    db.query("SELECT scenario_enabled FROM conversations WHERE id=$1 AND organization_id=$2", [conversationId, organizationId]),
-  ]);
-  if (conversation.rows[0]?.scenario_enabled === false) return { handled: false };
-  const chosen = scenarios
-    .filter((scenario) => scenario.isActive && scenario.adFallback?.adMatch && matchAd(scenario.adFallback.adMatch, referral))
-    .sort((a, b) => a.position - b.position)[0];
-  if (!chosen) return { handled: false };
-  await complete(organizationId, conversationId);
-  await start(organizationId, conversationId, chosen, {});
-  log("info", "Campaign fallback scenario started", { scenario: chosen.key, adMatch: chosen.adFallback.adMatch });
-  return { handled: true };
 };
 
 // Respuesta a un paso "send_options" activo. Se evalúa antes que las reglas
