@@ -419,8 +419,9 @@ const autoMove = async (organizationId, conversationId, columnId) => {
 };
 exports.autoMove = autoMove;
 
-// Columnas especiales («Requiere atención», «R-HOT»): primero las del dashboard donde está
-// el chat; si ese dashboard no la tiene, la del principal.
+// Columnas especiales («Requiere atención», «R-HOT»): solo las del dashboard donde está el chat,
+// para no sacar al lead de su campaña (si ese dashboard no la tiene, el lead se queda donde está).
+// Un chat sin columna usa las del dashboard principal.
 const specialColumns = (organizationId, conversationId) => db.query(`
   SELECT column_row.id, column_row.name
   FROM lead_columns column_row JOIN lead_boards board ON board.id = column_row.board_id
@@ -429,7 +430,8 @@ const specialColumns = (organizationId, conversationId) => db.query(`
     WHERE c.id = $2 AND c.organization_id = $1
   ) current ON true
   WHERE column_row.organization_id = $1
-  ORDER BY (column_row.board_id = current.board_id) DESC NULLS LAST, board.is_default DESC, board.position, column_row.position
+    AND (column_row.board_id = current.board_id OR (current.board_id IS NULL AND board.is_default))
+  ORDER BY column_row.position
 `, [organizationId, conversationId]);
 
 exports.moveToAttention = async (organizationId, conversationId) => {
