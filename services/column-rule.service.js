@@ -143,14 +143,16 @@ exports.matchRule = matchRule;
 
 /**
  * ¿El anuncio de origen coincide? Id exacto del anuncio, o la palabra/frase dentro de su título, texto o
- * enlace (palabras completas: «120» no coincide con «1200»). Acepta el referral de Meta o el guardado.
+ * enlace (palabras completas: «120» coincide con «CE120», no con «1200»). Acepta el referral de Meta o el guardado.
  */
+// Separa letras de números para que «120» coincida con «CE120» o «caja120» (pero no con «1200»).
+const adWords = (value) => normalize(String(value || '').replace(/(\p{L})(\d)/gu, '$1 $2').replace(/(\d)(\p{L})/gu, '$1 $2'));
 const matchAd = (adMatch, referral) => {
   if (!referral || typeof referral !== 'object') return false;
   const id = String(referral.source_id || referral.sourceId || '').trim();
   if (id && id === String(adMatch).trim()) return true;
-  const target = normalize(adMatch);
-  const text = normalize([referral.headline, referral.body, referral.source_url || referral.sourceUrl].filter(Boolean).join(' '));
+  const target = adWords(adMatch);
+  const text = adWords([referral.headline, referral.body, referral.source_url || referral.sourceUrl].filter(Boolean).join(' '));
   return Boolean(target && text) && ` ${text} `.includes(` ${target} `);
 };
 exports.matchAd = matchAd;

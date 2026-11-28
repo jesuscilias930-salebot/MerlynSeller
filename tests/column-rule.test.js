@@ -110,6 +110,9 @@ test('por anuncio: el primer mensaje desde el anuncio mueve sin importar el text
   assert.equal(rules.matchRule([byAd], 'hola', null, { headline: 'Paquete 1200 pares' }), null, '«120» no coincide con «1200»');
   assert.equal(rules.matchRule([rule({ id: 'porId', phrases: [], adMatch: '120211' })], 'hola', null, referral)?.id, 'porId', 'por id del anuncio');
   assert.equal(rules.matchAd('caja emprendedora', { headline: 'Caja Emprendedora 120 pares' }), true);
+  assert.equal(rules.matchAd('120', { headline: 'CE120 - Video 2 Mostrando caja 2' }), true, '120 dentro de CE120');
+  assert.equal(rules.matchAd('CE120', { headline: 'CE120 - Video 2 Mostrando caja 2' }), true);
+  assert.equal(rules.matchAd('120', { headline: 'Caja 1200 pares' }), false, '120 no es 1200');
   assert.equal(rules.matchAd('120', { sourceId: 'x', headline: 'Caja Emprendedora 120 pares' }), true, 'referral guardado (camelCase)');
 });
 
