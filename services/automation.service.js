@@ -184,12 +184,22 @@ exports.processIncoming = async (organizationId, conversationId, message, option
     : message.type === 'button' && (message.button?.text || message.button?.payload)
       ? { id: message.button.payload || undefined, title: message.button.text || message.button.payload }
       : null;
-  if (message.type !== 'text' && !optionReply) return;
-  const [conversation, intents] = await Promise.all([db.query('SELECT auto_reply_enabled FROM conversations WHERE id=$1 AND organization_id=$2', [conversationId, organizationId]), exports.list(organizationId)]);
+  // Respaldo de campaña: si el primer mensaje que llega de un anuncio no lo atiende nada más,
+  // lo atiende el escenario de respaldo de ese anuncio en lugar de mandarlo a Atención humana.
+  const adFallback = async () => {
+    if (!message.referral) return false;
+    const result = await scenarios.processAdFallback(organizationId, conversationId, message.referral);
+    return Boolean(result?.handled);
+  };
+  const isText = message.type === 'text' || Boolean(optionReply);
+  if (!isText && !message.referral) return;
+  const [conversation, intents] = await Promise.all([db.query('SELECT auto_reply_enabled FROM conversations WHERE id=$1 AND organization_id=$2', [conversationId, organizationId]), isText ? exports.list(organizationId) : []]);
   if (!conversation.rows[0]?.auto_reply_enabled) {
     if (optionReply) log('info', 'Option reply ignored: bot paused in this conversation', { conversationId });
     return;
   }
+  // Un sticker, foto o audio desde el anuncio también recibe el respaldo de la campaña.
+  if (!isText) { if (await adFallback()) log('info', 'Non-text ad message answered by campaign fallback', { conversationId }); return; }
   const text = normalize(optionReply ? optionReply.title : message.text?.body); if (!text) return;
   // Respuesta a una plantilla aprobada de Meta (botón, «Responder» o el mensaje que sigue a la
   // plantilla): solo la atienden los escenarios de esa plantilla. Así un «Sí» a un remarketing no
@@ -221,6 +231,7 @@ exports.processIncoming = async (organizationId, conversationId, message, option
     // anuncio «Quiero la Caja Emprendedora de 120 pares») responde antes de escalar.
     scenarioResult = await scenarios.processIncoming(organizationId, conversationId, text, { rulesOnly: true });
     if (scenarioResult.handled) return;
+    if (await adFallback()) return;
     const moved = await leads.moveToAttention(organizationId, conversationId);
     log('info', 'Specific quote request escalated to human attention', { conversationId, movedToAttention: moved });
     return;
@@ -235,6 +246,7 @@ exports.processIncoming = async (organizationId, conversationId, message, option
   if (shippingQuestion) {
     const configured = active.find((intent) => intent.action === 'send_shipping_info');
     if (!configured) {
+      if (await adFallback()) return;
       const moved = await leads.moveToAttention(organizationId, conversationId);
       log('info', 'Shipping question escalated to human attention: no active shipping automation or matching scenario', { conversationId, movedToAttention: moved });
       return;
@@ -244,6 +256,7 @@ exports.processIncoming = async (organizationId, conversationId, message, option
     return;
   }
   if (scenarioResult.requiresHuman) {
+    if (await adFallback()) return;
     const moved = await leads.moveToAttention(organizationId, conversationId);
     log('info', 'Scenario escalated to human attention', { conversationId, movedToAttention: moved });
     return;
@@ -275,6 +288,7 @@ exports.processIncoming = async (organizationId, conversationId, message, option
   const event = await db.query('INSERT INTO automation_events (organization_id, conversation_id, inbound_provider_message_id, detected_intents, source, confidence, outcome) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (inbound_provider_message_id) DO NOTHING RETURNING id', [organizationId, conversationId, message.id, JSON.stringify(selected.map((match) => match.intent.key)), source, selected[0]?.confidence || null, selected.length ? 'queued' : 'no_match']);
   if (!event.rows[0]) return;
   if (!selected.length) {
+    if (await adFallback()) return;
     const moved = await leads.moveToAttention(organizationId, conversationId);
     log('info', 'No automatic answer available', { conversationId, movedToAttention: moved });
     return;
