@@ -1,0 +1,53 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const db = require('../lib/db');
+const capi = require('../services/meta-conversions.service');
+
+const env = { META_CAPI_ENABLED: 'true', META_CAPI_ACCESS_TOKEN: 't', META_CAPI_DATASET_ID: 'ds', META_CAPI_PAGE_ID: 'page1', META_CAPI_WABA_ID: 'waba1', META_CAPI_INSTAGRAM_ACCOUNT_ID: 'ig1', META_CAPI_INSTAGRAM_DATASET_ID: 'dsig' };
+const withMeta = async (phone, ctwa, fn) => {
+  const saved = { ...process.env }; Object.assign(process.env, env);
+  const original = { query: db.query, fetch: global.fetch };
+  const calls = { audit: [], fetch: [] };
+  db.query = async (sql, args) => {
+    if (sql.includes('FROM conversations c JOIN contacts')) return { rows: [{ id: 'c', meta_ctwa_clid: ctwa, phone_number: phone }] };
+    if (sql.includes('INSERT INTO meta_conversion_events')) { calls.audit.push({ sql, args }); return { rowCount: 1, rows: [{ id: 'e' }] }; }
+    return { rows: [] };
+  };
+  global.fetch = async (url, init) => { calls.fetch.push({ url, body: JSON.parse(init.body) }); return { ok: true, json: async () => ({ events_received: 1 }) }; };
+  try { await fn(calls); } finally { db.query = original.query; global.fetch = original.fetch; process.env = saved; }
+};
+
+test('compra marcada desde el chat de WhatsApp: ctwa_clid + WABA, una por chat al día', () => withMeta('5212761320660', 'clid-1', async (calls) => {
+  const result = await capi.reportPurchase('org', 'c', { value: 1029.2, itemCount: 120 });
+  assert.equal(result.sent, true);
+  const event = calls.fetch[0].body.data[0];
+  assert.equal(event.event_name, 'Purchase');
+  assert.equal(event.messaging_channel, 'whatsapp');
+  assert.deepEqual(event.user_data, { ctwa_clid: 'clid-1', page_id: 'page1', whatsapp_business_account_id: 'waba1' });
+  assert.equal(event.custom_data.value, 1029.2);
+  assert.match(calls.audit[0].args[3], /^purchase:chat:c:\d{4}-\d{2}-\d{2}$/);
+  assert.ok(calls.audit[0].sql.includes("WHERE meta_conversion_events.status='failed'"), 'un intento fallido se puede reintentar');
+}));
+
+test('WhatsApp sin anuncio no se reporta', () => withMeta('5212761320660', null, async (calls) => {
+  assert.deepEqual(await capi.reportPurchase('org', 'c', { value: 829.2, itemCount: 120 }), { sent: false, skipped: true, reason: 'not_attributed_to_ctwa' });
+  assert.equal(calls.fetch.length, 0);
+}));
+
+test('Messenger usa página + PSID e Instagram cuenta + IGSID con su dataset', async () => {
+  await withMeta('fb:psid9', null, async (calls) => {
+    await capi.reportPurchase('org', 'c', { value: 829.2, itemCount: 120 });
+    const event = calls.fetch[0].body.data[0];
+    assert.equal(event.messaging_channel, 'messenger');
+    assert.deepEqual(event.user_data, { page_id: 'page1', page_scoped_user_id: 'psid9' });
+    assert.match(calls.fetch[0].url, /\/ds\/events/);
+  });
+  await withMeta('ig:igsid7', null, async (calls) => {
+    await capi.reportPurchase('org', 'c', { value: 829.2, itemCount: 120, saleId: 55 });
+    const event = calls.fetch[0].body.data[0];
+    assert.equal(event.messaging_channel, 'instagram');
+    assert.deepEqual(event.user_data, { instagram_business_account_id: 'ig1', ig_sid: 'igsid7' });
+    assert.match(calls.fetch[0].url, /\/dsig\/events/);
+    assert.equal(calls.audit[0].args[3], 'purchase:55');
+  });
+});
