@@ -15,7 +15,7 @@ const schema = z.object({
   columnId: z.string().uuid('Elige la columna'),
   isActive: z.boolean().default(true),
   // Anuncio de origen: palabra del título/texto del anuncio (p. ej. «120») o su id. Vacío = no importa el anuncio.
-  adMatch: z.string().trim().max(120, 'El anuncio admite máximo 120 caracteres').nullable().optional().transform((value) => value || null),
+  adMatch: z.string().trim().max(500, 'Los anuncios admiten máximo 500 caracteres').nullable().optional().transform((value) => value || null),
 });
 const orderSchema = z.object({ ruleIds: z.array(z.string().uuid()).min(1).max(200) });
 const fail = (status, message) => { const error = new Error(message); error.status = status; throw error; };
@@ -147,13 +147,17 @@ exports.matchRule = matchRule;
  */
 // Separa letras de números para que «120» coincida con «CE120» o «caja120» (pero no con «1200»).
 const adWords = (value) => normalize(String(value || '').replace(/(\p{L})(\d)/gu, '$1 $2').replace(/(\d)(\p{L})/gu, '$1 $2'));
+// Varios anuncios en una regla: separados por coma o renglón («CE120, CE240, 1202541…»); basta con uno.
+const adTerms = (adMatch) => String(adMatch || '').split(/[,\n]/).map((term) => term.trim()).filter(Boolean);
 const matchAd = (adMatch, referral) => {
   if (!referral || typeof referral !== 'object') return false;
   const id = String(referral.source_id || referral.sourceId || '').trim();
-  if (id && id === String(adMatch).trim()) return true;
-  const target = adWords(adMatch);
   const text = adWords([referral.headline, referral.body, referral.source_url || referral.sourceUrl].filter(Boolean).join(' '));
-  return Boolean(target && text) && ` ${text} `.includes(` ${target} `);
+  return adTerms(adMatch).some((term) => {
+    if (id && id === term) return true;
+    const target = adWords(term);
+    return Boolean(target && text) && ` ${text} `.includes(` ${target} `);
+  });
 };
 exports.matchAd = matchAd;
 

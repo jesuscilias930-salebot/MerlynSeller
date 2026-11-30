@@ -138,3 +138,11 @@ test('mover a los que ya llegaron por el anuncio: cuenta, mueve y respeta Descar
     assert.deepEqual(calls.find((call) => call.sql.startsWith('UPDATE conversations')).args[1], ['a']);
   } finally { db.query = original.query; realtime.publish = original.publish; }
 });
+
+test('varios anuncios en una regla: separados por coma o renglón', () => {
+  const rules = require('../services/column-rule.service');
+  assert.equal(rules.matchAd('CE120, CE240', { headline: 'CE240 - Video 1' }), true);
+  assert.equal(rules.matchAd('CE120\nCE240', { headline: 'CE120 - Video 4 De la bodega' }), true);
+  assert.equal(rules.matchAd('CE120, CE240', { headline: 'Hoodies S25' }), false);
+  assert.equal(rules.matchAd('CE120, 1202', { source_id: '1202', headline: 'Otro' }), true, 'por id');
+});
