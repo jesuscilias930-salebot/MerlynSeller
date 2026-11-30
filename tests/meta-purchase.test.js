@@ -23,7 +23,7 @@ test('compra marcada desde el chat de WhatsApp: ctwa_clid + WABA, una por chat a
   const event = calls.fetch[0].body.data[0];
   assert.equal(event.event_name, 'Purchase');
   assert.equal(event.messaging_channel, 'whatsapp');
-  assert.deepEqual(event.user_data, { ctwa_clid: 'clid-1', page_id: 'page1', whatsapp_business_account_id: 'waba1' });
+  assert.deepEqual(event.user_data, { ctwa_clid: 'clid-1', whatsapp_business_account_id: 'waba1' });
   assert.equal(event.custom_data.value, 1029.2);
   assert.match(calls.audit[0].args[3], /^purchase:chat:c:\d{4}-\d{2}-\d{2}$/);
   assert.ok(calls.audit[0].sql.includes("WHERE meta_conversion_events.status='failed'"), 'un intento fallido se puede reintentar');

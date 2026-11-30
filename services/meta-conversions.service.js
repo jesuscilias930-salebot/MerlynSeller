@@ -156,7 +156,11 @@ const purchaseTarget = (row) => {
     return {
       channel,
       datasetId: current.datasetId,
-      userData: { ...userData({ ctwaClid: row.meta_ctwa_clid, pageId: current.pageId }), ...(clean(current.wabaId) ? { whatsapp_business_account_id: clean(current.wabaId) } : {}) },
+      // Con WABA, Meta pide ctwa_clid + whatsapp_business_account_id; page_id solo si no hay WABA (como antes),
+      // porque una página ligada a otro dataset hace que Meta rechace el evento.
+      userData: clean(current.wabaId)
+        ? { ctwa_clid: clean(row.meta_ctwa_clid), whatsapp_business_account_id: clean(current.wabaId) }
+        : userData({ ctwaClid: row.meta_ctwa_clid, pageId: current.pageId }),
     };
   }
   if (channel === 'messenger') {
