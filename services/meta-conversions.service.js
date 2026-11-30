@@ -82,7 +82,10 @@ const send = async ({ organizationId, conversationId, eventName, dedupeKey, payl
     const responseBody = await response.json().catch(() => ({}));
     if (!response.ok) {
       const metaError = responseBody.error || {};
-      throw Object.assign(new Error(metaError.error_user_msg || metaError.message || `Meta CAPI responded with HTTP ${response.status}`), { responseBody });
+      // El detalle de Meta (mensaje + código) se guarda y se muestra para poder corregir la configuración.
+      const detail = [metaError.error_user_title, metaError.error_user_msg || metaError.message].filter(Boolean).join(': ') || `Meta CAPI responded with HTTP ${response.status}`;
+      const codes = [metaError.code && `código ${metaError.code}`, metaError.error_subcode && `subcódigo ${metaError.error_subcode}`].filter(Boolean).join(', ');
+      throw Object.assign(new Error(codes ? `${detail} (${codes})` : detail), { responseBody });
     }
     await db.query("UPDATE meta_conversion_events SET status='sent',response=$2,sent_at=now() WHERE organization_id=$1 AND dedupe_key=$3", [organizationId, JSON.stringify(responseBody), dedupeKey]);
     console.log(JSON.stringify({ level: 'info', message: 'Meta CAPI event sent', eventName, conversationId }));
@@ -90,7 +93,7 @@ const send = async ({ organizationId, conversationId, eventName, dedupeKey, payl
   } catch (error) {
     await db.query("UPDATE meta_conversion_events SET status='failed',error_message=$2 WHERE organization_id=$1 AND dedupe_key=$3", [organizationId, String(error.message || 'Unknown Meta CAPI error').slice(0, 900), dedupeKey]);
     console.error(JSON.stringify({ level: 'warn', message: 'Meta CAPI event failed', eventName, conversationId, errorMessage: error.message }));
-    return { sent: false, error: 'Meta did not accept the conversion event.' };
+    return { sent: false, error: `Meta no aceptó el evento: ${String(error.message || 'error desconocido').slice(0, 400)}` };
   }
 };
 

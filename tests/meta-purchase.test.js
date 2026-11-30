@@ -51,3 +51,10 @@ test('Messenger usa página + PSID e Instagram cuenta + IGSID con su dataset', a
     assert.equal(calls.audit[0].args[3], 'purchase:55');
   });
 });
+
+test('si Meta rechaza, se muestra su mensaje y código', () => withMeta('5212761320660', 'clid-1', async () => {
+  global.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'Invalid parameter', code: 100, error_subcode: 2804003, error_user_msg: 'Falta whatsapp_business_account_id' } }) });
+  const result = await capi.reportPurchase('org', 'c', { value: 829.2, itemCount: 1 });
+  assert.equal(result.sent, false);
+  assert.equal(result.error, 'Meta no aceptó el evento: Falta whatsapp_business_account_id (código 100, subcódigo 2804003)');
+}));
