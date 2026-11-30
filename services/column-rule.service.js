@@ -133,8 +133,10 @@ const matchRule = (rules, text, phone, referral = null) => {
       return rule.matchMode === 'exact' ? value === target : ` ${value} `.includes(` ${target} `);
     });
   };
-  // Primero las de anuncio (las más específicas), luego las de lada y al final las demás.
-  return rules.find((rule) => rule.adMatch && matches(rule))
+  // Primero las de anuncio (las más específicas): las que además piden frases antes que las de
+  // «cualquier mensaje», que funcionan como el «si no» de la campaña. Luego las de lada y al final las demás.
+  return rules.find((rule) => rule.adMatch && (rule.phrases || []).length && matches(rule))
+    || rules.find((rule) => rule.adMatch && !(rule.phrases || []).length && matches(rule))
     || rules.find((rule) => !rule.adMatch && (rule.areaCodes || []).length && matches(rule))
     || rules.find((rule) => !rule.adMatch && !(rule.areaCodes || []).length && matches(rule))
     || null;

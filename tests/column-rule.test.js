@@ -146,3 +146,16 @@ test('varios anuncios en una regla: separados por coma o renglón', () => {
   assert.equal(rules.matchAd('CE120, CE240', { headline: 'Hoodies S25' }), false);
   assert.equal(rules.matchAd('CE120, 1202', { source_id: '1202', headline: 'Otro' }), true, 'por id');
 });
+
+test('regla de anuncio sin frases es el «si no»: gana la que coincide con frases aunque esté abajo', () => {
+  const rules = require('../services/column-rule.service');
+  const base = { isActive: true, matchMode: 'contains', areaCodes: [] };
+  const list = [
+    { ...base, id: 'resto', phrases: [], adMatch: 'CE120', columnId: 'interesados' },
+    { ...base, id: 'envio', phrases: ['envio'], adMatch: 'CE120', columnId: 'cotizacion' },
+  ];
+  const referral = { headline: 'CE120 - Video 4' };
+  assert.equal(rules.matchRule(list, '¿Cuánto cuesta el envío?', null, referral)?.id, 'envio');
+  assert.equal(rules.matchRule(list, 'La calceta de Navidad', null, referral)?.id, 'resto');
+  assert.equal(rules.matchRule(list, 'La calceta de Navidad', null, { headline: 'Hoodies' }), null);
+});
