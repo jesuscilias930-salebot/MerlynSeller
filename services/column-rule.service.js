@@ -16,6 +16,12 @@ const schema = z.object({
   isActive: z.boolean().default(true),
   // Anuncio de origen: palabra del título/texto del anuncio (p. ej. «120») o su id. Vacío = no importa el anuncio.
   adMatch: z.string().trim().max(500, 'Los anuncios admiten máximo 500 caracteres').nullable().optional().transform((value) => value || null),
+  // Paquete (bundle de Control) con el que abrirá el cotizador del chat que esta regla mueva. Null = no lo cambia.
+  quoteBundle: z
+    .object({ id: z.union([z.string().trim().min(1).max(80), z.number().int().positive()]).transform(String), name: z.string().trim().min(1).max(160) })
+    .nullable()
+    .optional()
+    .transform((value) => value || null),
 });
 const orderSchema = z.object({ ruleIds: z.array(z.string().uuid()).min(1).max(200) });
 const fail = (status, message) => { const error = new Error(message); error.status = status; throw error; };
@@ -37,7 +43,7 @@ const parse = (input) => {
   return { ...parsed.data, phrases, areaCodes };
 };
 const COLUMNS = `rule.id, rule.name, rule.phrases, rule.area_codes AS "areaCodes", rule.match_mode AS "matchMode", rule.column_id AS "columnId", column_row.name AS "columnName",
-  rule.is_active AS "isActive", rule.ad_match AS "adMatch", rule.position, rule.updated_at AS "updatedAt"`;
+  rule.is_active AS "isActive", rule.ad_match AS "adMatch", rule.quote_bundle AS "quoteBundle", rule.position, rule.updated_at AS "updatedAt"`;
 const requireColumn = async (organizationId, columnId) => {
   const found = await db.query('SELECT 1 FROM lead_columns WHERE id=$1 AND organization_id=$2', [columnId, organizationId]);
   if (!found.rows[0]) fail(400, 'La columna elegida ya no existe');
@@ -57,9 +63,9 @@ exports.create = async (organizationId, input) => {
   const value = parse(input);
   await requireColumn(organizationId, value.columnId);
   const row = await db.query(
-    `INSERT INTO column_rules (organization_id, name, phrases, match_mode, column_id, is_active, area_codes, ad_match, position)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE((SELECT MAX(position)+1 FROM column_rules WHERE organization_id=$1),0)) RETURNING id`,
-    [organizationId, value.name, value.phrases, value.matchMode, value.columnId, value.isActive, value.areaCodes, value.adMatch],
+    `INSERT INTO column_rules (organization_id, name, phrases, match_mode, column_id, is_active, area_codes, ad_match, quote_bundle, position)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE((SELECT MAX(position)+1 FROM column_rules WHERE organization_id=$1),0)) RETURNING id`,
+    [organizationId, value.name, value.phrases, value.matchMode, value.columnId, value.isActive, value.areaCodes, value.adMatch, value.quoteBundle ? JSON.stringify(value.quoteBundle) : null],
   );
   return byId(organizationId, row.rows[0].id);
 };
@@ -69,9 +75,9 @@ exports.update = async (organizationId, id, input) => {
   const value = parse(input);
   await requireColumn(organizationId, value.columnId);
   const row = await db.query(
-    `UPDATE column_rules SET name=$3, phrases=$4, match_mode=$5, column_id=$6, is_active=$7, area_codes=$8, ad_match=$9, updated_at=now()
+    `UPDATE column_rules SET name=$3, phrases=$4, match_mode=$5, column_id=$6, is_active=$7, area_codes=$8, ad_match=$9, quote_bundle=$10, updated_at=now()
      WHERE id=$1 AND organization_id=$2 RETURNING id`,
-    [id, organizationId, value.name, value.phrases, value.matchMode, value.columnId, value.isActive, value.areaCodes, value.adMatch],
+    [id, organizationId, value.name, value.phrases, value.matchMode, value.columnId, value.isActive, value.areaCodes, value.adMatch, value.quoteBundle ? JSON.stringify(value.quoteBundle) : null],
   );
   if (!row.rows[0]) fail(404, 'Regla no encontrada');
   return byId(organizationId, id);
@@ -163,6 +169,11 @@ const matchAd = (adMatch, referral) => {
 };
 exports.matchAd = matchAd;
 
+// Paquete del cotizador que pone la regla ($4 = id, $5 = nombre); sin paquete se conserva el del chat.
+const BUNDLE_SET = `quote_bundle_id=COALESCE($4::text, quote_bundle_id), quote_bundle_name=CASE WHEN $4::text IS NULL THEN quote_bundle_name ELSE $5::text END,
+  quote_bundle_updated_at=CASE WHEN $4::text IS NULL THEN quote_bundle_updated_at ELSE now() END`;
+const bundleArgs = (rule) => [rule.quoteBundle?.id ? String(rule.quoteBundle.id) : null, rule.quoteBundle?.name || null];
+
 /** Anuncios que han traído chats en los últimos 90 días (para elegirlos en una regla). */
 exports.ads = async (organizationId) => (await db.query(`
   SELECT m.referral->>'sourceId' AS "sourceId", max(m.referral->>'headline') AS headline, max(m.referral->>'body') AS body,
@@ -193,7 +204,10 @@ exports.backfill = async (organizationId, id, { dryRun = true } = {}) => {
     ORDER BY m.conversation_id, m.created_at`, [organizationId, rule.columnId])).rows;
   const ids = candidates.filter((row) => matchAd(rule.adMatch, row.referral)).map((row) => row.conversation_id);
   if (dryRun || !ids.length) return { count: ids.length, moved: 0 };
-  const moved = await db.query('UPDATE conversations SET lead_column_id=$3, updated_at=now() WHERE organization_id=$1 AND id = ANY($2::uuid[]) RETURNING id', [organizationId, ids, rule.columnId]);
+  const moved = await db.query(
+    `UPDATE conversations SET lead_column_id=$3, ${BUNDLE_SET}, updated_at=now() WHERE organization_id=$1 AND id = ANY($2::uuid[]) RETURNING id`,
+    [organizationId, ids, rule.columnId, ...bundleArgs(rule)],
+  );
   await realtime.publish(organizationId, 'lead.moved');
   console.log(JSON.stringify({ level: 'info', message: 'Column rule backfill by ad', ruleId: id, moved: moved.rowCount }));
   return { count: ids.length, moved: moved.rowCount };
@@ -212,9 +226,9 @@ exports.applyIncoming = async (organizationId, conversationId, message) => {
   const rule = matchRule(rules, text, phone, message?.referral || null);
   if (!rule) return null;
   await db.query(
-    `UPDATE conversations SET lead_column_id=$3, column_pinned_at=NULL, column_pinned_rule_id=NULL, updated_at=now()
+    `UPDATE conversations SET lead_column_id=$3, column_pinned_at=NULL, column_pinned_rule_id=NULL, ${BUNDLE_SET}, updated_at=now()
      WHERE id=$1 AND organization_id=$2`,
-    [conversationId, organizationId, rule.columnId],
+    [conversationId, organizationId, rule.columnId, ...bundleArgs(rule)],
   );
   await realtime.publish(organizationId, 'lead.moved', conversationId);
   console.log(JSON.stringify({ level: 'info', message: 'Lead moved by column rule', conversationId, ruleId: rule.id, byAreaCode: (rule.areaCodes || []).length > 0 }));

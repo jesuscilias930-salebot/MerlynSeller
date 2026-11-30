@@ -51,7 +51,7 @@ test('al coincidir mueve el lead sin fijarlo; las automatizaciones lo pueden mov
     const applied = await rules.applyIncoming('org', 'conv', { text: { body: 'Soy distribuidor' } });
     assert.equal(applied.id, 'r1');
     const update = calls.find((call) => call.sql.includes('column_pinned_at=NULL'));
-    assert.deepEqual(update.args, ['conv', 'org', columnId]);
+    assert.deepEqual(update.args, ['conv', 'org', columnId, null, null], 'sin paquete en la regla conserva el del chat');
     assert.ok(!calls.some((call) => call.sql.includes('column_pinned_at=now()')), 'no fija');
     assert.equal(await leads.autoMove('org', 'conv', 'otra'), true, 'una automatización lo puede mover');
   } finally { db.query = original.query; realtime.publish = original.publish; }
@@ -158,4 +158,21 @@ test('regla de anuncio sin frases es el «si no»: gana la que coincide con fras
   assert.equal(rules.matchRule(list, '¿Cuánto cuesta el envío?', null, referral)?.id, 'envio');
   assert.equal(rules.matchRule(list, 'La calceta de Navidad', null, referral)?.id, 'resto');
   assert.equal(rules.matchRule(list, 'La calceta de Navidad', null, { headline: 'Hoodies' }), null);
+});
+
+test('la regla pone el paquete del cotizador al mover el chat', async () => {
+  const original = { query: db.query, publish: realtime.publish };
+  realtime.publish = async () => {};
+  const updates = [];
+  const bundle = { id: '12', name: 'Caja 120' };
+  db.query = async (sql, args) => {
+    if (sql.includes('FROM column_rules rule')) return { rows: [{ ...rule({ id: 'r', phrases: [], adMatch: 'CE120' }), columnId, quoteBundle: bundle }] };
+    if (sql.startsWith('UPDATE conversations')) { updates.push({ sql, args }); return { rows: [{ id: 'c' }] }; }
+    return { rows: [] };
+  };
+  try {
+    await rules.applyIncoming('org', 'c', { type: 'text', text: { body: 'La calceta de Navidad' }, referral: { headline: 'CE120 - Video 4' } });
+    assert.ok(updates[0].sql.includes('quote_bundle_id=COALESCE($4::text'));
+    assert.deepEqual(updates[0].args.slice(3), ['12', 'Caja 120']);
+  } finally { db.query = original.query; realtime.publish = original.publish; }
 });
