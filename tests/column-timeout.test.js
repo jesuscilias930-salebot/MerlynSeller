@@ -39,3 +39,20 @@ test('run: mueve solo si sigue en la columna y avisa al tablero', async () => {
     assert.deepEqual(published, [['lead.moved', 'c1']]);
   } finally { db.query = original.query; realtime.publish = original.publish; }
 });
+
+test('guardar: «contar desde el remarketing» se guarda; por defecto, desde el último mensaje', async () => {
+  const original = db.query;
+  const inserts = [];
+  db.query = async (sql, args) => {
+    if (sql.includes('FROM lead_columns')) return { rows: args[1].map((id) => ({ id })) };
+    if (sql.includes('INSERT INTO column_timeouts')) { inserts.push(args); return { rows: [{}] }; }
+    return { rows: [] };
+  };
+  try {
+    await timeouts.save('org', COL, { waitMinutes: 300, targetColumnId: TARGET, startFrom: 'remarketing' });
+    await timeouts.save('org', COL, { waitMinutes: 300, targetColumnId: TARGET });
+    assert.equal(inserts[0][5], 'remarketing');
+    assert.equal(inserts[1][5], 'last_message');
+    await assert.rejects(timeouts.save('org', COL, { waitMinutes: 300, targetColumnId: TARGET, startFrom: 'otro' }));
+  } finally { db.query = original; }
+});

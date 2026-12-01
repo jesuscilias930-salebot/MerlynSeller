@@ -109,7 +109,7 @@ const drainConversation = async (conversationId, jobId) => {
       }
       try {
         const sent = await send(message);
-        await db.query("UPDATE messages SET status = 'sent', provider_message_id = $2, updated_at = now() WHERE id = $1", [message.id, sent.messages[0]?.id || null]);
+        await db.query("UPDATE messages SET status = 'sent', provider_message_id = $2, sent_at = now(), updated_at = now() WHERE id = $1", [message.id, sent.messages[0]?.id || null]);
         await realtime.publish(message.organization_id, 'message.sent', message.conversation_id);
         if (message.type === 'template') await notifyReminder(message.id, 'sent');
         // Archivos (video, documento, imagen): esperar a que lleguen antes de mandar el siguiente,
