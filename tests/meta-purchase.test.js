@@ -58,3 +58,22 @@ test('si Meta rechaza, se muestra su mensaje y código', () => withMeta('5212761
   assert.equal(result.sent, false);
   assert.equal(result.error, 'Meta no aceptó el evento: Falta whatsapp_business_account_id (código 100, subcódigo 2804003)');
 }));
+
+test('WhatsApp: usa el dataset ligado a la WABA (POST /{WABA}/dataset), una sola vez', () => withMeta('5219871139658', 'clid-9', async (calls) => {
+  capi.resetDatasetCache();
+  const urls = [];
+  global.fetch = async (url, init) => {
+    urls.push(url);
+    if (url.includes('/waba1/dataset')) return { ok: true, json: async () => ({ id: 'dswaba' }) };
+    calls.fetch.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({ events_received: 1 }) };
+  };
+  await capi.reportPurchase('org', 'c', { value: 1029.2, itemCount: 1, saleId: 'a' });
+  await capi.reportPurchase('org', 'c', { value: 1029.2, itemCount: 1, saleId: 'b' });
+  assert.equal(urls.filter((url) => url.includes('/dataset?')).length, 1, 'se pide una vez');
+  assert.ok(calls.fetch.every((call) => /\/dswaba\/events/.test(call.url)));
+  capi.resetDatasetCache();
+  process.env.META_CAPI_WHATSAPP_DATASET_ID = 'dsfijo';
+  await capi.reportPurchase('org', 'c', { value: 1, itemCount: 1, saleId: 'c' });
+  assert.match(calls.fetch.at(-1).url, /\/dsfijo\/events/, 'la variable manda');
+}));

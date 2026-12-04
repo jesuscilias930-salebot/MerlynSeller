@@ -19,6 +19,8 @@ const config = () => ({
   testEventCode: process.env.META_CAPI_TEST_EVENT_CODE,
   // WhatsApp: cuenta de WhatsApp Business (opcional, recomendada por Meta junto con ctwa_clid).
   wabaId: process.env.META_CAPI_WABA_ID,
+  // Dataset ligado a la cuenta de WhatsApp Business. Si no se indica, se obtiene de Meta con la WABA.
+  whatsappDatasetId: process.env.META_CAPI_WHATSAPP_DATASET_ID,
   // Messenger e Instagram usan el dataset ligado a su página o cuenta; si no se indica, el general.
   messengerDatasetId: process.env.META_CAPI_MESSENGER_DATASET_ID,
   instagramDatasetId: process.env.META_CAPI_INSTAGRAM_DATASET_ID,
@@ -44,6 +46,37 @@ const userData = ({ ctwaClid, pageId }) => ({
 const endpoint = (datasetId = config().datasetId) => {
   const current = config();
   return `https://graph.facebook.com/${current.graphVersion}/${encodeURIComponent(datasetId)}/events?access_token=${encodeURIComponent(current.token)}`;
+};
+
+// Meta liga un solo dataset a cada cuenta de WhatsApp Business; POST /{WABA}/dataset devuelve el que ya
+// tiene (o lo crea). Se pide una vez por proceso y se reutiliza.
+const datasetCache = new Map();
+const whatsappDataset = async () => {
+  const current = config();
+  if (clean(current.whatsappDatasetId)) return clean(current.whatsappDatasetId);
+  const wabaId = clean(current.wabaId);
+  if (!wabaId) return current.datasetId;
+  if (datasetCache.has(wabaId)) return datasetCache.get(wabaId);
+  try {
+    const response = await fetch(`https://graph.facebook.com/${current.graphVersion}/${encodeURIComponent(wabaId)}/dataset?access_token=${encodeURIComponent(current.token)}`, { method: 'POST', signal: AbortSignal.timeout(12_000) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || !body.id) throw new Error(body.error?.error_user_msg || body.error?.message || `HTTP ${response.status}`);
+    datasetCache.set(wabaId, String(body.id));
+    console.log(JSON.stringify({ level: 'info', message: 'Meta CAPI WhatsApp dataset resolved', datasetId: String(body.id) }));
+    return String(body.id);
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Meta CAPI WhatsApp dataset could not be resolved; using META_CAPI_DATASET_ID', errorMessage: error.message }));
+    return current.datasetId;
+  }
+};
+exports.resetDatasetCache = () => datasetCache.clear();
+
+// WhatsApp: con WABA, Meta pide ctwa_clid + whatsapp_business_account_id; page_id solo si no hay WABA.
+const whatsappUserData = (ctwaClid) => {
+  const current = config();
+  return clean(current.wabaId)
+    ? { ctwa_clid: clean(ctwaClid), whatsapp_business_account_id: clean(current.wabaId) }
+    : userData({ ctwaClid, pageId: current.pageId });
 };
 
 const writeAudit = async ({ organizationId, conversationId, eventName, dedupeKey, payload, status, providerEventId, response, errorMessage }) => {
@@ -126,9 +159,11 @@ exports.captureInboundReferral = async (organizationId, conversationId, message)
     event_id: providerEventId,
     action_source: 'business_messaging',
     messaging_channel: 'whatsapp',
-    user_data: userData({ ctwaClid: row.meta_ctwa_clid, pageId: config().pageId }),
+    user_data: whatsappUserData(row.meta_ctwa_clid),
   };
-  const outcome = await send({ organizationId, conversationId, eventName: 'LeadSubmitted', dedupeKey: `lead:${conversationId}`, payload, providerEventId });
+  const outcome = configured()
+    ? await send({ organizationId, conversationId, eventName: 'LeadSubmitted', dedupeKey: `lead:${conversationId}`, payload, providerEventId, datasetId: await whatsappDataset() })
+    : await send({ organizationId, conversationId, eventName: 'LeadSubmitted', dedupeKey: `lead:${conversationId}`, payload, providerEventId });
   if (outcome.sent) await db.query('UPDATE conversations SET meta_lead_submitted_at=now() WHERE id=$1 AND organization_id=$2', [conversationId, organizationId]);
   return outcome;
 };
@@ -147,21 +182,13 @@ exports.channelOf = channelOf;
  * WhatsApp → ctwa_clid (+ WABA y página); Messenger → página + PSID; Instagram → cuenta + IGSID.
  * Devuelve { skip } cuando no hay con qué atribuir la compra.
  */
-const purchaseTarget = (row) => {
+const purchaseTarget = async (row) => {
   const current = config();
   const { channel, userId } = channelOf(row.phone_number);
   if (channel === 'whatsapp') {
     // Sin ctwa_clid la compra no se puede atribuir a un anuncio de clic a WhatsApp.
     if (!clean(row.meta_ctwa_clid)) return { skip: 'not_attributed_to_ctwa' };
-    return {
-      channel,
-      datasetId: current.datasetId,
-      // Con WABA, Meta pide ctwa_clid + whatsapp_business_account_id; page_id solo si no hay WABA (como antes),
-      // porque una página ligada a otro dataset hace que Meta rechace el evento.
-      userData: clean(current.wabaId)
-        ? { ctwa_clid: clean(row.meta_ctwa_clid), whatsapp_business_account_id: clean(current.wabaId) }
-        : userData({ ctwaClid: row.meta_ctwa_clid, pageId: current.pageId }),
-    };
+    return { channel, datasetId: configured() ? await whatsappDataset() : current.datasetId, userData: whatsappUserData(row.meta_ctwa_clid) };
   }
   if (channel === 'messenger') {
     if (!clean(current.pageId) || !clean(userId)) return { skip: 'configuration' };
@@ -193,7 +220,7 @@ exports.reportPurchase = async (organizationId, conversationId, input) => {
     error.status = 404;
     throw error;
   }
-  const target = purchaseTarget(row);
+  const target = await purchaseTarget(row);
   if (target.skip) {
     console.info(JSON.stringify({ level: 'info', message: 'Meta CAPI Purchase skipped', reason: target.skip, conversationId }));
     return { sent: false, skipped: true, reason: target.skip };
