@@ -51,22 +51,23 @@ const endpoint = (datasetId = config().datasetId) => {
 // Meta liga un solo dataset a cada cuenta de WhatsApp Business; POST /{WABA}/dataset devuelve el que ya
 // tiene (o lo crea). Se pide una vez por proceso y se reutiliza.
 const datasetCache = new Map();
+// Devuelve { id } o { error }: con WABA configurada nunca se manda al dataset general (Meta lo rechaza).
 const whatsappDataset = async () => {
   const current = config();
-  if (clean(current.whatsappDatasetId)) return clean(current.whatsappDatasetId);
+  if (clean(current.whatsappDatasetId)) return { id: clean(current.whatsappDatasetId) };
   const wabaId = clean(current.wabaId);
-  if (!wabaId) return current.datasetId;
-  if (datasetCache.has(wabaId)) return datasetCache.get(wabaId);
+  if (!wabaId) return { id: current.datasetId };
+  if (datasetCache.has(wabaId)) return { id: datasetCache.get(wabaId) };
   try {
     const response = await fetch(`https://graph.facebook.com/${current.graphVersion}/${encodeURIComponent(wabaId)}/dataset?access_token=${encodeURIComponent(current.token)}`, { method: 'POST', signal: AbortSignal.timeout(12_000) });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !body.id) throw new Error(body.error?.error_user_msg || body.error?.message || `HTTP ${response.status}`);
     datasetCache.set(wabaId, String(body.id));
     console.log(JSON.stringify({ level: 'info', message: 'Meta CAPI WhatsApp dataset resolved', datasetId: String(body.id) }));
-    return String(body.id);
+    return { id: String(body.id) };
   } catch (error) {
-    console.warn(JSON.stringify({ level: 'warn', message: 'Meta CAPI WhatsApp dataset could not be resolved; using META_CAPI_DATASET_ID', errorMessage: error.message }));
-    return current.datasetId;
+    console.warn(JSON.stringify({ level: 'warn', message: 'Meta CAPI WhatsApp dataset could not be resolved', errorMessage: error.message }));
+    return { error: error.message };
   }
 };
 exports.resetDatasetCache = () => datasetCache.clear();
@@ -161,9 +162,9 @@ exports.captureInboundReferral = async (organizationId, conversationId, message)
     messaging_channel: 'whatsapp',
     user_data: whatsappUserData(row.meta_ctwa_clid),
   };
-  const outcome = configured()
-    ? await send({ organizationId, conversationId, eventName: 'LeadSubmitted', dedupeKey: `lead:${conversationId}`, payload, providerEventId, datasetId: await whatsappDataset() })
-    : await send({ organizationId, conversationId, eventName: 'LeadSubmitted', dedupeKey: `lead:${conversationId}`, payload, providerEventId });
+  const dataset = configured() ? await whatsappDataset() : { id: config().datasetId };
+  if (dataset.error) return { sent: false, skipped: true, reason: 'whatsapp_dataset' };
+  const outcome = await send({ organizationId, conversationId, eventName: 'LeadSubmitted', dedupeKey: `lead:${conversationId}`, payload, providerEventId, datasetId: dataset.id });
   if (outcome.sent) await db.query('UPDATE conversations SET meta_lead_submitted_at=now() WHERE id=$1 AND organization_id=$2', [conversationId, organizationId]);
   return outcome;
 };
@@ -188,7 +189,9 @@ const purchaseTarget = async (row) => {
   if (channel === 'whatsapp') {
     // Sin ctwa_clid la compra no se puede atribuir a un anuncio de clic a WhatsApp.
     if (!clean(row.meta_ctwa_clid)) return { skip: 'not_attributed_to_ctwa' };
-    return { channel, datasetId: configured() ? await whatsappDataset() : current.datasetId, userData: whatsappUserData(row.meta_ctwa_clid) };
+    const dataset = configured() ? await whatsappDataset() : { id: current.datasetId };
+    if (dataset.error) return { error: `Meta no dio el conjunto de datos de tu cuenta de WhatsApp Business (${clean(current.wabaId)}): ${dataset.error}. Revisa que el usuario del sistema del token tenga asignada esa cuenta de WhatsApp y el permiso whatsapp_business_manage_events.` };
+    return { channel, datasetId: dataset.id, userData: whatsappUserData(row.meta_ctwa_clid) };
   }
   if (channel === 'messenger') {
     if (!clean(current.pageId) || !clean(userId)) return { skip: 'configuration' };
@@ -221,6 +224,10 @@ exports.reportPurchase = async (organizationId, conversationId, input) => {
     throw error;
   }
   const target = await purchaseTarget(row);
+  if (target.error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Meta CAPI Purchase not sent', conversationId, errorMessage: target.error }));
+    return { sent: false, error: target.error };
+  }
   if (target.skip) {
     console.info(JSON.stringify({ level: 'info', message: 'Meta CAPI Purchase skipped', reason: target.skip, conversationId }));
     return { sent: false, skipped: true, reason: target.skip };

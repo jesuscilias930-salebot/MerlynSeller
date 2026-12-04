@@ -13,7 +13,11 @@ const withMeta = async (phone, ctwa, fn) => {
     if (sql.includes('INSERT INTO meta_conversion_events')) { calls.audit.push({ sql, args }); return { rowCount: 1, rows: [{ id: 'e' }] }; }
     return { rows: [] };
   };
-  global.fetch = async (url, init) => { calls.fetch.push({ url, body: JSON.parse(init.body) }); return { ok: true, json: async () => ({ events_received: 1 }) }; };
+  capi.resetDatasetCache();
+  global.fetch = async (url, init) => {
+    if (url.includes('/dataset?')) return { ok: true, json: async () => ({ id: 'ds' }) };
+    calls.fetch.push({ url, body: JSON.parse(init.body) }); return { ok: true, json: async () => ({ events_received: 1 }) };
+  };
   try { await fn(calls); } finally { db.query = original.query; global.fetch = original.fetch; process.env = saved; }
 };
 
@@ -53,7 +57,7 @@ test('Messenger usa página + PSID e Instagram cuenta + IGSID con su dataset', a
 });
 
 test('si Meta rechaza, se muestra su mensaje y código', () => withMeta('5212761320660', 'clid-1', async () => {
-  global.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'Invalid parameter', code: 100, error_subcode: 2804003, error_user_msg: 'Falta whatsapp_business_account_id' } }) });
+  global.fetch = async (url) => url.includes('/dataset?') ? { ok: true, json: async () => ({ id: 'ds' }) } : ({ ok: false, status: 400, json: async () => ({ error: { message: 'Invalid parameter', code: 100, error_subcode: 2804003, error_user_msg: 'Falta whatsapp_business_account_id' } }) });
   const result = await capi.reportPurchase('org', 'c', { value: 829.2, itemCount: 1 });
   assert.equal(result.sent, false);
   assert.equal(result.error, 'Meta no aceptó el evento: Falta whatsapp_business_account_id (código 100, subcódigo 2804003)');
@@ -76,4 +80,18 @@ test('WhatsApp: usa el dataset ligado a la WABA (POST /{WABA}/dataset), una sola
   process.env.META_CAPI_WHATSAPP_DATASET_ID = 'dsfijo';
   await capi.reportPurchase('org', 'c', { value: 1, itemCount: 1, saleId: 'c' });
   assert.match(calls.fetch.at(-1).url, /\/dsfijo\/events/, 'la variable manda');
+}));
+
+test('WhatsApp: si Meta no da el dataset de la WABA, no se manda al general y se explica por qué', () => withMeta('5219871139658', 'clid-9', async (calls) => {
+  capi.resetDatasetCache();
+  global.fetch = async (url, init) => {
+    if (url.includes('/dataset?')) return { ok: false, status: 403, json: async () => ({ error: { message: 'Permissions error', code: 200 } }) };
+    calls.fetch.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({}) };
+  };
+  const result = await capi.reportPurchase('org', 'c', { value: 1, itemCount: 1, saleId: 'z' });
+  assert.equal(result.sent, false);
+  assert.match(result.error, /Permissions error/);
+  assert.match(result.error, /whatsapp_business_manage_events/);
+  assert.equal(calls.fetch.length, 0, 'no se mandó al dataset equivocado');
 }));
