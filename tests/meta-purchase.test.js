@@ -95,3 +95,22 @@ test('WhatsApp: si Meta no da el dataset de la WABA, no se manda al general y se
   assert.match(result.error, /whatsapp_business_manage_events/);
   assert.equal(calls.fetch.length, 0, 'no se mandó al dataset equivocado');
 }));
+
+test('WhatsApp: si el token de conversiones no puede, usa la WABA y el token con los que ya se mandan mensajes', () => withMeta('5219871139658', 'clid-9', async (calls) => {
+  capi.resetDatasetCache();
+  process.env.WHATSAPP_BUSINESS_ACCOUNT_ID = 'wabaReal';
+  process.env.WHATSAPP_ACCESS_TOKEN = 'tokenWA';
+  global.fetch = async (url, init) => {
+    if (url.includes('/dataset?')) {
+      return url.includes('/wabaReal/') && url.includes('access_token=tokenWA')
+        ? { ok: true, json: async () => ({ id: 'dsReal' }) }
+        : { ok: false, status: 400, json: async () => ({ error: { message: 'Unsupported post request' } }) };
+    }
+    calls.fetch.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({}) };
+  };
+  const result = await capi.reportPurchase('org', 'c', { value: 1, itemCount: 1, saleId: 'w' });
+  assert.equal(result.sent, true);
+  assert.match(calls.fetch[0].url, /\/dsReal\/events\?access_token=tokenWA/);
+  assert.equal(calls.fetch[0].body.data[0].user_data.whatsapp_business_account_id, 'wabaReal');
+}));
