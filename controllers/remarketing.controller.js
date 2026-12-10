@@ -36,7 +36,7 @@ exports.send = async (req, res, next) => {
 };
 
 exports.previewTemplate = async (req, res, next) => {
-  try { return res.json(await remarketing.previewTemplateCampaign(req.auth.organizationId, req.query.columnId)); }
+  try { return res.json(await remarketing.previewTemplateCampaign(req.auth.organizationId, req.query.columnId, req.query.templateId)); }
   catch (error) { return handle(error, res, next); }
 };
 
@@ -91,6 +91,6 @@ exports.saveMoveRule = async (req, res, next) => {
 };
 
 exports.previewCampaign = async (req, res, next) => {
-  try { return res.json(await remarketing.previewCampaign(req.auth.organizationId, req.query.columnId)); }
+  try { return res.json(await remarketing.previewCampaign(req.auth.organizationId, req.query.columnId, req.query.presetId)); }
   catch (error) { return handle(error, res, next); }
 };

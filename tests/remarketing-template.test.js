@@ -19,7 +19,7 @@ test('resume a quién se envía y por qué se omite al resto', () => {
   const saved = process.env.REMARKETING_TEMPLATE_MAX; process.env.REMARKETING_TEMPLATE_MAX = '1';
   try {
     const summary = remarketing.audienceSummary(rows);
-    assert.deepEqual({ ...summary, recipients: summary.recipients.map((row) => row.id) }, { total: 4, scenariosPaused: 0, eligible: 1, inWindow: 0, otherChannel: 1, recent: 1, overLimit: 1, max: 1, recipients: ['a'] });
+    assert.deepEqual({ ...summary, recipients: summary.recipients.map((row) => row.id) }, { total: 4, scenariosPaused: 0, eligible: 1, inWindow: 0, otherChannel: 1, already: 0, recent: 1, overLimit: 1, max: 1, recipients: ['a'] });
   } finally { if (saved === undefined) delete process.env.REMARKETING_TEMPLATE_MAX; else process.env.REMARKETING_TEMPLATE_MAX = saved; }
 });
 
@@ -110,4 +110,15 @@ test('gratis con botones: ventana abierta al momento de salir (si queda programa
   assert.equal(remarketing.inWindowAt(row, now), true);
   assert.equal(remarketing.inWindowAt(row, new Date('2026-11-28T09:30:00Z')), false, 'programado para la mañana: ya pasaron 23 h');
   assert.equal(remarketing.inWindowAt({ lastInboundAt: null }, now), false, 'nunca escribió');
+});
+
+test('no se repite la misma plantilla en la misma columna', () => {
+  const rows = [
+    { id: 'a', channel: 'whatsapp', recent: false, sameHere: true }, { id: 'b', channel: 'whatsapp', recent: false, sameHere: false },
+    { id: 'c', channel: 'whatsapp', recent: true, sameHere: false },
+  ];
+  const summary = remarketing.audienceSummary(rows);
+  assert.deepEqual(summary.recipients.map((row) => row.id), ['b']);
+  assert.equal(summary.already, 1);
+  assert.equal(summary.recent, 1);
 });

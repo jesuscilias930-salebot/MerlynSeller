@@ -59,10 +59,16 @@ const NEEDS_RESPONSE = `(c.status = 'open' AND EXISTS (SELECT 1 FROM messages pe
 const UNREAD_COUNT = `(SELECT COUNT(*)::int FROM messages m
   WHERE m.conversation_id = c.id AND m.direction = 'inbound'
     AND m.created_at > GREATEST(COALESCE((SELECT last_read_at FROM conversation_read_states rs WHERE rs.conversation_id = c.id AND rs.user_id = $2), '-infinity'::timestamptz), ${LAST_ANSWER}))`;
+// ¿Recibió remarketing desde que llegó a su columna actual? (enviado, en cola o programado; no los fallidos)
+const REMARKETED_HERE = `EXISTS (SELECT 1 FROM messages rm WHERE rm.conversation_id = c.id AND rm.direction = 'outbound'
+  AND rm.remarketing_campaign_id IS NOT NULL AND rm.deleted_at IS NULL AND rm.status <> 'failed'
+  AND COALESCE(rm.sent_at, rm.created_at) >= c.lead_column_entered_at - interval '10 minutes')`;
 const FILTERS = {
   all: 'true',
   unread: `${UNREAD_COUNT} > 0`,
   'needs-response': NEEDS_RESPONSE,
+  'no-remarketing': `NOT ${REMARKETED_HERE}`,
+  remarketed: REMARKETED_HERE,
 };
 const LEADS_PAGE = 20;
 const MAX_LEADS_PAGE = 200;
@@ -111,6 +117,8 @@ const groupLeads = async (organizationId, userId, groups, { limit = LEADS_PAGE, 
       latest.direction AS "lastDirection",
       ${NEEDS_RESPONSE} AS "needsResponse",
       ${UNREAD_COUNT} AS "unreadCount",
+      CASE WHEN remarketed.at IS NULL THEN NULL ELSE jsonb_build_object('at', remarketed.at, 'name', remarketed.name, 'status', remarketed.status,
+        'inColumn', remarketed.at >= c.lead_column_entered_at - interval '10 minutes') END AS "lastRemarketing",
       ranked.total,
       ranked.group_key
     FROM ranked
@@ -119,6 +127,16 @@ const groupLeads = async (organizationId, userId, groups, { limit = LEADS_PAGE, 
     LEFT JOIN LATERAL (
       SELECT body, direction FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1
     ) latest ON true
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(rm.sent_at, rm.created_at) AS at, rm.status,
+        COALESCE(rc.template_name, preset.name, left(rc.body, 40), 'Remarketing') AS name
+      FROM messages rm
+      LEFT JOIN remarketing_campaigns rc ON rc.id = rm.remarketing_campaign_id
+      LEFT JOIN remarketing_presets preset ON preset.id = rc.preset_id
+      WHERE rm.conversation_id = c.id AND rm.direction = 'outbound' AND rm.remarketing_campaign_id IS NOT NULL
+        AND rm.deleted_at IS NULL AND rm.status <> 'failed'
+      ORDER BY COALESCE(rm.sent_at, rm.created_at) DESC LIMIT 1
+    ) remarketed ON true
     WHERE ranked.rn > $4 AND ranked.rn <= $4 + $5
     ORDER BY ranked.group_key, ranked.rn
   `, [organizationId, userId, pairs.map((pair) => pair[0]), offset, limit, pairs.map((pair) => pair[1])]);

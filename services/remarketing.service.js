@@ -85,6 +85,12 @@ exports.removePreset = async (organizationId, presetId) => {
   }
 };
 
+// ¿Ya recibió en su columna actual el mismo mensaje guardado (preset) o el mismo texto (body)?
+const SAME_FREE_HERE = (preset, body) => `EXISTS (SELECT 1 FROM messages s JOIN remarketing_campaigns sc ON sc.id = s.remarketing_campaign_id
+  WHERE s.conversation_id = c.id AND s.direction = 'outbound' AND s.deleted_at IS NULL AND s.status <> 'failed'
+    AND COALESCE(s.sent_at, s.created_at) >= c.lead_column_entered_at - interval '10 minutes'
+    AND ((${preset}::uuid IS NOT NULL AND sc.preset_id = ${preset}::uuid) OR (${body}::text IS NOT NULL AND sc.body = ${body}::text)))`;
+
 exports.queueCampaign = async (organizationId, input) => {
   const data = validate(input);
   // En el horario de pausa (si así se configuró) los mensajes quedan programados para la hora de reanudar.
@@ -120,7 +126,9 @@ exports.queueCampaign = async (organizationId, input) => {
             AND incoming.direction = 'inbound'
             AND incoming.created_at > now() - interval '24 hours'
         )
-    `, [organizationId, data.columnId]);
+        -- Nadie recibe dos veces el mismo mensaje guardado (o el mismo texto) en la misma columna.
+        AND NOT ${SAME_FREE_HERE('$3', '$4')}
+    `, [organizationId, data.columnId, presetId, data.body || null]);
 
     const campaign = await client.query(`
       INSERT INTO remarketing_campaigns (organization_id, lead_column_id, lead_column_name, body, image_media_id, image_filename, recipient_count, preset_id, after_send_column_id, on_reply_column_id)
@@ -166,16 +174,19 @@ exports.queueCampaign = async (organizationId, input) => {
   return { campaignId: result.campaignId, queued: result.queued, skipped: result.skipped, scenariosEnabled: result.scenariosEnabled, ...(result.scheduledFor ? { scheduledFor: result.scheduledFor } : {}) };
 };
 
-/** Mensaje libre: cuántos leads de la columna tienen la ventana de 24 h abierta. */
-exports.previewCampaign = async (organizationId, columnId) => {
+/** Mensaje libre: cuántos leads de la columna tienen la ventana de 24 h abierta (y cuántos ya recibieron ese mensaje aquí). */
+exports.previewCampaign = async (organizationId, columnId, presetId = null) => {
   if (!z.string().uuid().safeParse(columnId).success) { const error = new Error('Elige la columna'); error.status = 400; throw error; }
+  const preset = z.string().uuid().safeParse(presetId).success ? presetId : null;
+  const WINDOW = `EXISTS (SELECT 1 FROM messages incoming WHERE incoming.conversation_id = c.id AND incoming.direction = 'inbound'
+        AND incoming.created_at > now() - interval '24 hours')`;
   const row = (await db.query(`
     SELECT count(*)::int AS total,
-      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM messages incoming WHERE incoming.conversation_id = c.id AND incoming.direction = 'inbound'
-        AND incoming.created_at > now() - interval '24 hours'))::int AS eligible
+      count(*) FILTER (WHERE ${WINDOW} AND NOT ${SAME_FREE_HERE('$3', 'NULL')})::int AS eligible,
+      count(*) FILTER (WHERE ${WINDOW} AND ${SAME_FREE_HERE('$3', 'NULL')})::int AS already
     FROM conversations c WHERE c.organization_id = $1 AND c.lead_column_id = $2
-  `, [organizationId, columnId])).rows[0];
-  return { total: row.total, eligible: row.eligible };
+  `, [organizationId, columnId, preset])).rows[0];
+  return { total: row.total, eligible: row.eligible, already: row.already };
 };
 
 // ---- Envío masivo con plantilla oficial ----
@@ -193,15 +204,19 @@ const templateCampaignSchema = z.object({
 const MAX_TEMPLATE_RECIPIENTS = () => Math.max(1, Number(process.env.REMARKETING_TEMPLATE_MAX || 1000));
 const fail = (status, message) => { const error = new Error(message); error.status = status; throw error; };
 
-const templateAudience = async (client, organizationId, columnId) => (await client.query(`
+// sameHere: ya recibió ESTA plantilla desde que llegó a su columna actual (no se le vuelve a mandar).
+const templateAudience = async (client, organizationId, columnId, templateId = null) => (await client.query(`
   SELECT c.id, ct.name, ct.phone_number, COALESCE(ct.channel, 'whatsapp') AS channel, c.scenario_enabled = false AS "scenariosPaused",
+    ($3::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM messages s JOIN remarketing_campaigns sc ON sc.id = s.remarketing_campaign_id
+      WHERE s.conversation_id = c.id AND s.direction = 'outbound' AND s.deleted_at IS NULL AND s.status <> 'failed'
+        AND sc.template_id = $3 AND COALESCE(s.sent_at, s.created_at) >= c.lead_column_entered_at - interval '10 minutes')) AS "sameHere",
     EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'outbound' AND m.type IN ('template', 'interactive')
       AND m.remarketing_campaign_id IS NOT NULL AND m.created_at > now() - interval '24 hours') AS recent,
     (SELECT max(i.created_at) FROM messages i WHERE i.conversation_id = c.id AND i.direction = 'inbound') AS "lastInboundAt"
   FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
   WHERE c.organization_id = $1 AND c.lead_column_id = $2
   ORDER BY c.updated_at DESC
-`, [organizationId, columnId])).rows;
+`, [organizationId, columnId, templateId || null])).rows;
 
 /** Cuántos recibirían la plantilla y por qué se omite al resto. */
 // ¿Seguirá abierta la ventana de 24 h al momento de enviar? Margen de 1 h por si la cola se demora.
@@ -209,15 +224,17 @@ const inWindowAt = (row, at) => Boolean(row.lastInboundAt) && at.getTime() - new
 exports.inWindowAt = inWindowAt;
 const audienceSummary = (rows) => {
   const whatsapp = rows.filter((row) => row.channel === 'whatsapp');
-  const fresh = whatsapp.filter((row) => !row.recent);
+  const already = whatsapp.filter((row) => row.sameHere);
+  const fresh = whatsapp.filter((row) => !row.recent && !row.sameHere);
   const max = MAX_TEMPLATE_RECIPIENTS();
-  return { total: rows.length, scenariosPaused: rows.filter((row) => row.scenariosPaused).length, eligible: Math.min(fresh.length, max), inWindow: fresh.slice(0, max).filter((row) => inWindowAt(row, new Date())).length, otherChannel: rows.length - whatsapp.length, recent: whatsapp.length - fresh.length, overLimit: Math.max(0, fresh.length - max), max, recipients: fresh.slice(0, max) };
+  return { total: rows.length, scenariosPaused: rows.filter((row) => row.scenariosPaused).length, eligible: Math.min(fresh.length, max), inWindow: fresh.slice(0, max).filter((row) => inWindowAt(row, new Date())).length, otherChannel: rows.length - whatsapp.length, already: already.length, recent: whatsapp.length - fresh.length - already.length, overLimit: Math.max(0, fresh.length - max), max, recipients: fresh.slice(0, max) };
 };
 exports.audienceSummary = audienceSummary;
 
-exports.previewTemplateCampaign = async (organizationId, columnId) => {
+exports.previewTemplateCampaign = async (organizationId, columnId, templateId = null) => {
   if (!z.string().uuid().safeParse(columnId).success) fail(400, 'Elige la columna');
-  const { recipients, ...summary } = audienceSummary(await templateAudience(db, organizationId, columnId));
+  const template = z.string().uuid().safeParse(templateId).success ? templateId : null;
+  const { recipients, ...summary } = audienceSummary(await templateAudience(db, organizationId, columnId, template));
   return summary;
 };
 
@@ -243,7 +260,7 @@ exports.queueTemplateCampaign = async (organizationId, input) => {
     if (!templateRow) fail(404, 'La plantilla aprobada no fue encontrada. Sincroniza tus plantillas.');
     if ((templateRow.components || []).some((component) => String(component.type).toUpperCase() === 'HEADER' && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(String(component.format).toUpperCase())))
       fail(400, 'Esta plantilla lleva imagen, video o documento en el encabezado; por ahora el envío masivo solo admite plantillas de texto.');
-    const summary = audienceSummary(await templateAudience(client, organizationId, columnId));
+    const summary = audienceSummary(await templateAudience(client, organizationId, columnId, templateId));
     if (!summary.recipients.length) fail(400, 'No hay leads de WhatsApp en esa columna que puedan recibir la plantilla ahora.');
     const prepared = [];
     let missingData = 0;
@@ -277,7 +294,7 @@ exports.queueTemplateCampaign = async (organizationId, input) => {
       `, [organizationId, item.conversationId, item.body, campaign.rows[0].id, scheduledFor ? 'scheduled' : 'pending', scheduledFor, item.type]);
       messageIds.push(message.rows[0].id);
     }
-    return { campaignId: campaign.rows[0].id, messageIds, free: prepared.filter((item) => item.type === 'interactive').length, skipped: { otherChannel: summary.otherChannel, recent: summary.recent, overLimit: summary.overLimit, missingData }, firstProblem, scenariosEnabled };
+    return { campaignId: campaign.rows[0].id, messageIds, free: prepared.filter((item) => item.type === 'interactive').length, skipped: { otherChannel: summary.otherChannel, already: summary.already, recent: summary.recent, overLimit: summary.overLimit, missingData }, firstProblem, scenariosEnabled };
   });
   if (!scheduledFor) await Promise.all(result.messageIds.map((messageId) => require('../lib/queue').outboundQueue().add('send-remarketing-template', { messageId }, { jobId: messageId })));
   await realtime.publish(organizationId, 'remarketing.queued');
