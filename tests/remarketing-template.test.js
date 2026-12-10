@@ -122,3 +122,15 @@ test('no se repite la misma plantilla en la misma columna', () => {
   assert.equal(summary.already, 1);
   assert.equal(summary.recent, 1);
 });
+
+test('la vista previa dice cuántos respondieron al remarketing de la columna', async () => {
+  const db = require('../lib/db');
+  const original = db.query;
+  db.query = async (sql) => sql.includes('WITH last AS')
+    ? { rows: [{ sent: 12, replied: 3, noReply: 9, noReplyOver48h: 7 }] }
+    : { rows: [{ total: 20, eligible: 4, already: 2 }] };
+  try {
+    const preview = await remarketing.previewCampaign('org', '11111111-1111-4111-8111-111111111111');
+    assert.deepEqual(preview, { total: 20, eligible: 4, already: 2, responses: { sent: 12, replied: 3, noReply: 9, noReplyOver48h: 7 } });
+  } finally { db.query = original; }
+});

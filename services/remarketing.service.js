@@ -91,6 +91,27 @@ const SAME_FREE_HERE = (preset, body) => `EXISTS (SELECT 1 FROM messages s JOIN 
     AND COALESCE(s.sent_at, s.created_at) >= c.lead_column_entered_at - interval '10 minutes'
     AND ((${preset}::uuid IS NOT NULL AND sc.preset_id = ${preset}::uuid) OR (${body}::text IS NOT NULL AND sc.body = ${body}::text)))`;
 
+/**
+ * Cómo respondieron al remarketing los leads de una columna (desde que llegaron a ella): cuántos lo recibieron,
+ * cuántos contestaron, cuántos no, y de esos cuántos llevan más de 48 h sin contestar.
+ */
+const columnResponses = async (client, organizationId, columnId) => (await client.query(`
+  WITH last AS (
+    SELECT c.id, (SELECT max(COALESCE(rm.sent_at, rm.created_at)) FROM messages rm WHERE rm.conversation_id = c.id AND rm.direction = 'outbound'
+      AND rm.remarketing_campaign_id IS NOT NULL AND rm.deleted_at IS NULL AND rm.status <> 'failed'
+      AND COALESCE(rm.sent_at, rm.created_at) >= c.lead_column_entered_at - interval '10 minutes') AS at
+    FROM conversations c WHERE c.organization_id = $1 AND c.lead_column_id = $2
+  ), answered AS (
+    SELECT last.id, last.at, EXISTS (SELECT 1 FROM messages reply WHERE reply.conversation_id = last.id AND reply.direction = 'inbound'
+      AND reply.deleted_at IS NULL AND reply.created_at > last.at) AS replied
+    FROM last WHERE last.at IS NOT NULL
+  )
+  SELECT count(*)::int AS sent, count(*) FILTER (WHERE replied)::int AS replied, count(*) FILTER (WHERE NOT replied)::int AS "noReply",
+    count(*) FILTER (WHERE NOT replied AND at < now() - interval '48 hours')::int AS "noReplyOver48h"
+  FROM answered
+`, [organizationId, columnId])).rows[0] || { sent: 0, replied: 0, noReply: 0, noReplyOver48h: 0 };
+exports.columnResponses = (organizationId, columnId) => columnResponses(db, organizationId, columnId);
+
 exports.queueCampaign = async (organizationId, input) => {
   const data = validate(input);
   // En el horario de pausa (si así se configuró) los mensajes quedan programados para la hora de reanudar.
@@ -186,7 +207,7 @@ exports.previewCampaign = async (organizationId, columnId, presetId = null) => {
       count(*) FILTER (WHERE ${WINDOW} AND ${SAME_FREE_HERE('$3', 'NULL')})::int AS already
     FROM conversations c WHERE c.organization_id = $1 AND c.lead_column_id = $2
   `, [organizationId, columnId, preset])).rows[0];
-  return { total: row.total, eligible: row.eligible, already: row.already };
+  return { total: row.total, eligible: row.eligible, already: row.already, responses: await columnResponses(db, organizationId, columnId) };
 };
 
 // ---- Envío masivo con plantilla oficial ----
@@ -235,7 +256,7 @@ exports.previewTemplateCampaign = async (organizationId, columnId, templateId = 
   if (!z.string().uuid().safeParse(columnId).success) fail(400, 'Elige la columna');
   const template = z.string().uuid().safeParse(templateId).success ? templateId : null;
   const { recipients, ...summary } = audienceSummary(await templateAudience(db, organizationId, columnId, template));
-  return summary;
+  return { ...summary, responses: await columnResponses(db, organizationId, columnId) };
 };
 
 const freeOptions = (templates, templateRow, contact, manualValues) => {

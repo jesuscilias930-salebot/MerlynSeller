@@ -63,12 +63,21 @@ const UNREAD_COUNT = `(SELECT COUNT(*)::int FROM messages m
 const REMARKETED_HERE = `EXISTS (SELECT 1 FROM messages rm WHERE rm.conversation_id = c.id AND rm.direction = 'outbound'
   AND rm.remarketing_campaign_id IS NOT NULL AND rm.deleted_at IS NULL AND rm.status <> 'failed'
   AND COALESCE(rm.sent_at, rm.created_at) >= c.lead_column_entered_at - interval '10 minutes')`;
+// Último remarketing recibido en la columna actual y si el cliente escribió después.
+const LAST_REMARKETING_HERE = `(SELECT max(COALESCE(rm.sent_at, rm.created_at)) FROM messages rm WHERE rm.conversation_id = c.id
+  AND rm.direction = 'outbound' AND rm.remarketing_campaign_id IS NOT NULL AND rm.deleted_at IS NULL AND rm.status <> 'failed'
+  AND COALESCE(rm.sent_at, rm.created_at) >= c.lead_column_entered_at - interval '10 minutes')`;
+const REPLIED_AFTER = (at) => `EXISTS (SELECT 1 FROM messages reply WHERE reply.conversation_id = c.id AND reply.direction = 'inbound'
+  AND reply.deleted_at IS NULL AND reply.created_at > ${at})`;
 const FILTERS = {
   all: 'true',
   unread: `${UNREAD_COUNT} > 0`,
   'needs-response': NEEDS_RESPONSE,
   'no-remarketing': `NOT ${REMARKETED_HERE}`,
   remarketed: REMARKETED_HERE,
+  // Recibió remarketing aquí y no ha contestado / ya contestó.
+  'remarketing-no-reply': `(${LAST_REMARKETING_HERE} IS NOT NULL AND NOT ${REPLIED_AFTER(LAST_REMARKETING_HERE)})`,
+  'remarketing-replied': `(${LAST_REMARKETING_HERE} IS NOT NULL AND ${REPLIED_AFTER(LAST_REMARKETING_HERE)})`,
 };
 const LEADS_PAGE = 20;
 const MAX_LEADS_PAGE = 200;
@@ -118,7 +127,7 @@ const groupLeads = async (organizationId, userId, groups, { limit = LEADS_PAGE, 
       ${NEEDS_RESPONSE} AS "needsResponse",
       ${UNREAD_COUNT} AS "unreadCount",
       CASE WHEN remarketed.at IS NULL THEN NULL ELSE jsonb_build_object('at', remarketed.at, 'name', remarketed.name, 'status', remarketed.status,
-        'inColumn', remarketed.at >= c.lead_column_entered_at - interval '10 minutes') END AS "lastRemarketing",
+        'inColumn', remarketed.at >= c.lead_column_entered_at - interval '10 minutes', 'repliedAt', remarketed.replied_at) END AS "lastRemarketing",
       ranked.total,
       ranked.group_key
     FROM ranked
@@ -129,7 +138,9 @@ const groupLeads = async (organizationId, userId, groups, { limit = LEADS_PAGE, 
     ) latest ON true
     LEFT JOIN LATERAL (
       SELECT COALESCE(rm.sent_at, rm.created_at) AS at, rm.status,
-        COALESCE(rc.template_name, preset.name, left(rc.body, 40), 'Remarketing') AS name
+        COALESCE(rc.template_name, preset.name, left(rc.body, 40), 'Remarketing') AS name,
+        (SELECT min(reply.created_at) FROM messages reply WHERE reply.conversation_id = c.id AND reply.direction = 'inbound'
+          AND reply.deleted_at IS NULL AND reply.created_at > COALESCE(rm.sent_at, rm.created_at)) AS replied_at
       FROM messages rm
       LEFT JOIN remarketing_campaigns rc ON rc.id = rm.remarketing_campaign_id
       LEFT JOIN remarketing_presets preset ON preset.id = rc.preset_id
